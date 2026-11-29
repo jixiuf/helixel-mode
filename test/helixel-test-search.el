@@ -1316,6 +1316,51 @@ stops cleanly at buffer end."
                                                          (line-end-position)))))
       (helixel-repeat-edit))))
 
+(ert-deftest helixel-test-search-pcre-perform-replace-elisp-groups ()
+  "Replace through the PCRE search function keeps Emacs regexp groups.
+Wdired captures `isearch-search-fun-function' as its replace search."
+  (skip-unless (fboundp 'rxt-pcre-to-elisp))
+  (let ((helixel-search-pcre t)
+        (isearch-lazy-count isearch-lazy-count))
+    (helixel-test-with-buffer "clip-01 clip-02"
+      (helixel-search--buffer-setup-pcre)
+      (setq-local replace-re-search-function
+                  (funcall isearch-search-fun-function))
+      (helixel-search-setup)
+      (unwind-protect
+          (progn
+            (perform-replace "clip-\\([0-9]+\\)" "\\1-x" nil t nil)
+            (should (equal (buffer-string) "01-x 02-x")))
+        (helixel-search-teardown)))))
+
+(ert-deftest helixel-test-search-pcre-recursive-edit-in-replace ()
+  "A search inside a query-replace recursive edit keeps PCRE syntax."
+  (skip-unless (fboundp 'rxt-pcre-to-elisp))
+  (let ((helixel-search-pcre t)
+        (isearch-lazy-count isearch-lazy-count)
+        (found 'unset)
+        (probe nil))
+    (setq probe
+          (lambda ()
+            (setq found
+                  (save-excursion
+                    (goto-char (point-min))
+                    (let ((isearch-regexp t)
+                          (isearch-forward t))
+                      (funcall (funcall isearch-search-fun-function)
+                               "\\d+" nil t))))))
+    (helixel-test-with-buffer "clip-01 clip-02"
+      (helixel-search--buffer-setup-pcre)
+      (helixel-search-setup)
+      (advice-add 'recursive-edit :override probe '((depth . 100)))
+      (unwind-protect
+          (let ((unread-command-events (list ?\C-r ?q)))
+            (perform-replace "clip-\\([0-9]+\\)" "\\1-x" t t nil))
+        (advice-remove 'recursive-edit probe)
+        (helixel-search-teardown))
+      (should (integerp found))
+      (should (equal (buffer-string) "clip-01 clip-02")))))
+
 (ert-deftest helixel-test-search-initial-n-count-zero ()
   "Initial search (/pattern RET) should store :n-count 0, not 1.
 Regression: commit 437cef5 changed helixel-sel-n-count default

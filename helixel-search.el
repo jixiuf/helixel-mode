@@ -179,6 +179,10 @@ would confuse a PCRE→elisp converter."
              (regexp-quote "\\>"))
      pattern)))
 
+(defvar helixel-search--inhibit-pcre nil
+  "Non-nil disables PCRE conversion in the helixel search function.
+Bound by `helixel-search--perform-replace-elisp-regexp'.")
+
 (defun helixel-search--pcre-isearch-search-fun-function ()
   "Value for `isearch-search-fun-function' that converts PCRE→elisp.
 When `helixel-search-pcre' is nil or pcre2el is unavailable,
@@ -195,7 +199,8 @@ skipped because the provider already returns an elisp regexp."
                           #'isearch-search-fun-default)))
           (if (eq global #'isearch-search-fun-default)
               (funcall (isearch-search-fun-default)
-                       (if isearch-regexp
+                       (if (and isearch-regexp
+                                (not helixel-search--inhibit-pcre))
                            (helixel-search--pcre-to-elisp string)
                          string)
                        bound noerror)
@@ -203,6 +208,21 @@ skipped because the provider already returns an elisp regexp."
             ;; returns an elisp regexp, so PCRE conversion must be skipped.
             (funcall (funcall global) string bound noerror))))
     (isearch-search-fun-default)))
+
+(defun helixel-search--perform-replace-elisp-regexp (orig-fun &rest args)
+  "Call ORIG-FUN with ARGS without PCRE conversion.
+Around advice for `perform-replace'.  `query-replace-regexp' and
+friends read an Emacs regexp, but modes such as wdired route their
+replace search through `isearch-search-fun-function'."
+  (let ((helixel-search--inhibit-pcre t))
+    (apply orig-fun args)))
+
+(defun helixel-search--recursive-edit-pcre (orig-fun &rest args)
+  "Call ORIG-FUN with ARGS with PCRE conversion re-enabled.
+Around advice for `recursive-edit', so searches started from a
+`perform-replace' recursive edit keep PCRE syntax."
+  (let ((helixel-search--inhibit-pcre nil))
+    (apply orig-fun args)))
 
 (defun helixel-search--buffer-setup-pcre ()
   "Set up buffer-local isearch for PCRE conversion.
@@ -1272,6 +1292,9 @@ Called by `helixel-mode' activation, NOT at load time."
   (add-hook 'lazy-count-update-hook #'helixel-search--count-hook)
   ;; PCRE support: set isearch-search-fun-function per-buffer
   (add-hook 'helixel-state-change-hook #'helixel-search--buffer-setup-pcre)
+  (advice-add 'perform-replace :around
+              #'helixel-search--perform-replace-elisp-regexp)
+  (advice-add 'recursive-edit :around #'helixel-search--recursive-edit-pcre)
   ;; Demote lazy-highlight overlay priority so region overlays
   ;; (real + fake-cursor) appear above isearch matches.
   (when (fboundp 'isearch-lazy-highlight-update)
@@ -1294,6 +1317,9 @@ Called by `helixel-mode' deactivation."
                #'helixel-search--unhighlight)
   (remove-hook 'lazy-count-update-hook #'helixel-search--count-hook)
   (remove-hook 'helixel-state-change-hook #'helixel-search--buffer-setup-pcre)
+  (advice-remove 'perform-replace
+                 #'helixel-search--perform-replace-elisp-regexp)
+  (advice-remove 'recursive-edit #'helixel-search--recursive-edit-pcre)
   (when (fboundp 'isearch-lazy-highlight-update)
     (advice-remove 'isearch-lazy-highlight-update
                    #'helixel-search--demote-lazy-highlight-priority)))

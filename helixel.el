@@ -31,6 +31,11 @@
 ;; (movement commands), helixel-editing (editing commands and
 ;; dot-repeat replay), helixel-keymap (keymap definitions),
 ;; helixel-search (search engine), and helixel-textobj (text objects).
+;;
+;; Optional integration: helixel-ghostel.el adapts helixel to the
+;; ghostel terminal emulator (PTY-routed operators, ESC routing); it
+;; requires the ghostel package and is not loaded by default.  Enable
+;; with (add-hook 'ghostel-mode-hook #'helixel-ghostel-mode).
 
 
 ;;; Code:
@@ -57,6 +62,10 @@
 (require 'helixel-mc-spawn)
 (require 'helixel-shims)
 (require 'helixel-treesit)
+
+;;;###autoload
+(autoload 'helixel-ghostel-mode "helixel-ghostel"
+  "Helixel integration for ghostel terminal buffers." t)
 
 ;; All helixel modules are loaded — NOW we can safely walk the obarray
 ;; and bulk-whitelist every helixel interactive command for multi-

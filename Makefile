@@ -3,10 +3,19 @@ EMACS ?= emacs
 XDG_CACHE_HOME ?= $(HOME)/.cache
 MELPAZOID_DIR  ?= $(XDG_CACHE_HOME)/melpazoid
 
+# Optional ghostel integration (helixel-ghostel.el).  Point GHOSTEL_DIR
+# at your ghostel checkout/ELPA install; `make ghostel' skips gracefully
+# when the directory is absent.
+GHOSTEL_DIR ?= $(HOME)/.emacs.d/elpa/ghostel
+GHOSTEL_LOAD = -L $(GHOSTEL_DIR)/lisp -L $(GHOSTEL_DIR)
+
 FILES = helixel-debug.el helixel-core.el helixel-motion.el helixel-register.el helixel-ring.el helixel-macros.el helixel-repeat.el helixel-state.el helixel-move.el helixel-keymap.el helixel-search.el helixel-next-error.el helixel-editing.el helixel-surround.el helixel-textobj-engine.el helixel-textobj-pair.el helixel-textobj-block.el helixel-textobj-marks.el helixel-textobj.el helixel-mc-core.el helixel-mc-spawn.el helixel-shims.el helixel-treesit-core.el helixel-treesit-commands.el helixel-treesit.el helixel.el
 ELS := helixel-debug.elc helixel-core.elc helixel-motion.elc helixel-register.elc helixel-ring.elc helixel-macros.elc helixel-repeat.elc helixel-state.elc helixel-move.elc helixel-keymap.elc helixel-search.elc helixel-next-error.elc helixel-editing.elc helixel-surround.elc helixel-textobj-engine.elc helixel-textobj-pair.elc helixel-textobj-block.elc helixel-textobj-marks.elc helixel-textobj.elc helixel-mc-core.elc helixel-mc-spawn.elc helixel-shims.elc helixel-treesit-core.elc helixel-treesit-commands.elc helixel-treesit.elc helixel.elc
 
 TEST_FILES = $(wildcard test/helixel-test-*.el)
+# helixel-test-ghostel.el needs the external ghostel package; it runs
+# under `make ghostel' (GHOSTEL_DIR), not the main build.
+TEST_FILES := $(filter-out test/helixel-test-ghostel.el,$(TEST_FILES))
 
 # deps for test
 DEPS = package-lint undo-fu undo-tree pcre2el evil-textobj-tree-sitter
@@ -26,7 +35,7 @@ INIT_PACKAGES="(progn \
 
 EMACS_BATCH=${EMACS} -Q -batch -L . --eval ${INIT_PACKAGES}
 
-.PHONY: all  test  test-verbose  lint compile clean depgraph melpazoid format
+.PHONY: all  test  test-verbose  lint compile clean depgraph melpazoid format ghostel ghostel-compile ghostel-test ghostel-checkdoc ghostel-column ghostel-check-declare
 all: clean-elc compile lint test
 
 compile: $(ELS)
@@ -156,4 +165,58 @@ melpazoid:
 	 RECIPE='(helixel :fetcher github :repo "jixiuf/helixel-mode")' \
 		LOCAL_REPO=$(CURDIR) \
 		make -C "$(MELPAZOID_DIR)"
+
+# ── ghostel integration (optional) ───────────────────────────────
+# Builds/lints/tests helixel-ghostel.el against the installed ghostel
+# package (GHOSTEL_DIR, default: ~/.emacs.d/elpa/ghostel).  Kept out of
+# `all'/`lint' because ghostel is an optional dependency.
+GHOSTEL_TEST_DEPS = helixel-debug helixel-core helixel-motion helixel-register helixel-ring helixel-macros helixel-repeat helixel-state helixel-move helixel-keymap helixel-search helixel-next-error helixel-editing helixel-surround helixel-textobj-engine helixel-textobj-pair helixel-textobj-block helixel-textobj-marks helixel-textobj helixel-mc-core helixel-mc-spawn helixel-treesit-core helixel-treesit-commands helixel-treesit
+
+ghostel:
+	@if [ ! -d "$(GHOSTEL_DIR)/lisp" ]; then \
+		echo "ghostel not found at $(GHOSTEL_DIR) — set GHOSTEL_DIR=<path>"; \
+		exit 1; \
+	fi
+	@$(MAKE) ghostel-compile ghostel-checkdoc ghostel-column ghostel-check-declare ghostel-test
+
+ghostel-compile:
+	@rm -f helixel-ghostel.elc
+	@$(EMACS) --batch -Q -L . $(GHOSTEL_LOAD) \
+		--eval "(setq byte-compile-error-on-warn t)" \
+		-f batch-byte-compile helixel-ghostel.el
+
+ghostel-checkdoc:
+	@$(EMACS) -Q -L . $(GHOSTEL_LOAD) --batch \
+		--eval "(require 'checkdoc)" \
+		--eval "(setq checkdoc-sentence-ends-double-space t \
+		            checkdoc-proper-noun-list nil \
+		            checkdoc-verb-check-experimental-flag nil)" \
+		--eval "(let ((ok t)) \
+		          (ignore-errors (kill-buffer \"*Warnings*\")) \
+		          (let ((inhibit-message t)) \
+		            (checkdoc-file \"helixel-ghostel.el\")) \
+		          (when (get-buffer \"*Warnings*\") \
+		            (setq ok nil) \
+		            (with-current-buffer \"*Warnings*\" \
+		              (message \"%s\" (buffer-string)))) \
+		          (unless ok (kill-emacs 1)))"
+
+ghostel-column:
+	@awk -v w=100 'NR>1 && length>w{print FILENAME":"NR": line exceeds "w" columns"; err=1} END{exit err}' helixel-ghostel.el || exit 1
+
+ghostel-check-declare:
+	@echo "---- check-declare"
+	@ok=0; \
+	$(EMACS) -Q -L . $(GHOSTEL_LOAD) --batch \
+		--eval "(check-declare-file \"$(CURDIR)/helixel-ghostel.el\")" \
+		2>&1 | grep -v "^uncompressing " | tee /dev/stderr \
+		| grep -v "ghostel-module" | grep -q "Warning" && ok=1; \
+	if [ $$ok -eq 0 ]; then echo "OK"; else exit 1; fi
+
+ghostel-test:
+	@$(EMACS) --batch -Q -L . $(GHOSTEL_LOAD) \
+		$(addprefix -l ,$(GHOSTEL_TEST_DEPS)) \
+		-l helixel-ghostel \
+		-l test/helixel-test-ghostel.el \
+		--eval "(ert-run-tests-batch-and-exit \"helixel-test-ghostel\")"
 

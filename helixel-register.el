@@ -232,7 +232,8 @@ Does NOT clear the register -- callers should call
         (when (and clip (> (length clip) 0)
                    (or (null kill-ring)
                        (not (string= clip (car kill-ring)))))
-          (kill-new clip)))))
+          (let ((interprogram-cut-function nil))
+            (kill-new clip))))))
   (kill-new text)
   (if (eq kind :copy)
       (progn

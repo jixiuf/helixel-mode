@@ -89,6 +89,19 @@
     (helixel--kill-new "test-kill")
     (should (string= (current-kill 0 t) "test-kill"))))
 
+(ert-deftest helixel-test-register-kill-new-external-clipboard ()
+  "Test `helixel--kill-new' saves the external clipboard without re-sending it."
+  (let* ((cuts nil)
+         (kill-ring nil)
+         (kill-ring-yank-pointer nil)
+         (save-interprogram-paste-before-kill nil)
+         (interprogram-paste-function (lambda () "external"))
+         (interprogram-cut-function (lambda (text) (push text cuts)))
+         (helixel--current-register nil))
+    (helixel--kill-new "deleted")
+    (should (equal cuts '("deleted")))
+    (should (equal (seq-take kill-ring 2) '("deleted" "external")))))
+
 (ert-deftest helixel-test-register-current-kill ()
   "Test `helixel--current-kill' reads from named register when active."
   (unwind-protect

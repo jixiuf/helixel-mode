@@ -32,14 +32,14 @@
 | `helixel-treesit-core.el` | **Tree-sitter foundation**: readiness gates, node utilities, query provider (evil-textobj-tree-sitter integration), capture normalization, object resolution, index cache, selection activation, kind registration, type specification table. Soft-depends on `treesit` and `evil-textobj-tree-sitter-core`. |
 | `helixel-treesit-commands.el` | **Tree-sitter command layer**: data-driven `helixel-ts--define-type' macro generates textobj, inner-move, outer-nav commands for each semantic type. Also expand/shrink, sibling nav, comma-repeat repeater. Requires `helixel-treesit-core' + `helixel-macros'. |
 | `helixel-treesit.el` | **Tree-sitter facade**: `helixel-treesit-setup' entry point, dispatch var generation, keybinding registration, motion reverse/repeater wiring. Requires both core + commands. |
+| `helixel-ghostel.el` | **Ghostel terminal integration (optional)**: PTY-routed operators (`[remap helixel-kill]` etc. → arrows/backspaces/bracketed paste over the shell's line editor), input-region clamping (prompt start / typed end / autosuggestion exclusion), ESC routing (`auto`/`terminal`/`helixel` + `C-c C-r` toggle), insert-state ctrl passthrough, redraw advice for point/region preservation, word-boundary syntax table. Requires the external `ghostel` package (`make ghostel`, GHOSTEL_DIR). NOT in FILES — `helixel.el` only autoloads it. |
 | `helixel.el` | Package entry point. Requires all domain files. |
 
 ### Test Files
 
 | File | Covers |
 |------|--------|
-| `test/helixel-test-common.el` | `helixel-test-with-buffer` macro |
-| `test/helixel-test-editing.el` | Edit transactions, sel struct, editing commands |
+| `test/helixel-test-common.el` | `helixel-test-with-buffer` macro || `test/helixel-test-editing.el` | Edit transactions, sel struct, editing commands |
 | `test/helixel-test-action.el` | Action tracking and command execution |
 | `test/helixel-test-repeat.el` | Line selection auto-advance, flip-dir, movement, textobj, find-char dot-repeat |
 | `test/helixel-test-chain.el` | Chain dot/comma tests |
@@ -63,6 +63,7 @@
 | `test/helixel-test-cycle.el` | `;` action-cycle and `C-;` jump-cycle: group-start selection, push-mark, start-point vs full-span, per-fake cycling, cancel-session boundary |
 | `test/helixel-test-mc-invariant.el` | MC dispatch contract invariants: per-fake state isolation, undo-step amalgamation, kill-ring independence, fake-cursor overlay lifecycle |
 | `test/helixel-test-treesit.el` | Tree-sitter text objects and motions (helixel-ts-* commands) |
+| `test/helixel-test-ghostel.el` | Ghostel integration: guard predicates, input boundaries (prompt start / typed end / suggestion exclusion / padding strip), clamps, line-mode clamp, ESC routing modes, fallback dispatch, keymap remap entries, mode lifecycle idempotency, syntax table install/restore.  Needs `make ghostel` (GHOSTEL_DIR); PTY key sequences + redraw advice need a live terminal (manual). |
 
 ## Deps (one-way, compile-time — actual `require` graph)
 
@@ -270,6 +271,9 @@ serializable.  Enforced by `helixel-test-inv-ring-*-pure-data` tests.
 rm -f *.elc && make compile && make test   # always fresh compile before test
 make lint                                   # checkdoc + package-lint + column-check + check-declare
 make depgraph                               # regenerate docs/DEPGRAPH.org from `require' edges
+make ghostel                                # optional: helixel-ghostel.el vs installed ghostel
+                                            # (GHOSTEL_DIR defaults to ~/.emacs.d/elpa/ghostel)
+```
 
 ## Refactoring Best Practices
 ### Keep Lint and Tests Passing

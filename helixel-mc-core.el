@@ -1425,7 +1425,7 @@ fresh cache for third-party user-input functions (\=`read-char',
 ;; ── Minor mode ──
 
 (defvar helixel-mc-mode-map (make-sparse-keymap)
-  "Keymap active while `helixel-mc-mode' is on.
+  "Keymap composed over normal and visual state while `helixel-mc-mode' is on.
 Populated by `helixel-keymap'.")
 
 (defvar-local helixel-mc--real-region-ov nil
@@ -1461,7 +1461,6 @@ deactivated when the last one is removed."
   :init-value nil
   :lighter (:eval (format helixel-mc-mode-line-indicator
                           (helixel-mc-num-cursors)))
-  :keymap helixel-mc-mode-map
   (if helixel-mc-mode
       (progn
         (helixel-mc--ensure-cursor-table)
@@ -1485,6 +1484,11 @@ deactivated when the last one is removed."
     (when helixel-mc--real-region-ov
       (delete-overlay helixel-mc--real-region-ov)
       (setq helixel-mc--real-region-ov nil))))
+
+;; `define-minor-mode' registers `helixel-mc-mode-map' by name; it must
+;; stay state-scoped via `helixel--refresh-overriding-maps' instead.
+(setq minor-mode-map-alist
+      (assq-delete-all 'helixel-mc-mode minor-mode-map-alist))
 
 ;; ── Convenience: default whitelist for safe Emacs primitives ──
 

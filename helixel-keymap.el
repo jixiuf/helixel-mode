@@ -207,7 +207,9 @@ the multi-cursor mode keymap when `helixel-mc-mode' is active."
                            (helixel--keymap-active-p target active-maps))
                   (push (cdr entry) overrides))))))))
     ;; Multi-cursor mode map: compose on top when mc is active.
-    (when (and (boundp 'helixel-mc-mode) helixel-mc-mode)
+    ;; Insert state keeps keys like ( and ) as text input.
+    (when (and (boundp 'helixel-mc-mode) helixel-mc-mode
+               (memq state '(normal visual)))
       (push helixel-mc-mode-map overrides))
     ;; Clean up all helixel state entries to avoid stale entries
     ;; from previous states (e.g. normal-state entry lingering after

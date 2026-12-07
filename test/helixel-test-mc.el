@@ -2262,6 +2262,31 @@ the limit and allows the cursor to be created."
 
 ;; ── unmark-next / unmark-previous ──
 
+(defmacro helixel-test-mc--with-state (state &rest body)
+  "Run BODY with `helixel-mc-mode' on and Helixel in STATE."
+  (declare (indent 1))
+  `(helixel-test-with-buffer "abc def\n"
+     (setq-local helixel--current-state nil)
+     (helixel--switch-state ,state)
+     (helixel-mc--create-fake-cursor 5)
+     (helixel--refresh-overriding-maps)
+     (unwind-protect (progn ,@body)
+       (helixel-mc-clear-all)
+       (helixel--switch-state 'normal))))
+
+(ert-deftest helixel-test-mc-insert-state-parens-self-insert ()
+  "Parentheses insert text in insert state with multiple cursors."
+  (helixel-test-mc--with-state 'insert
+    (should helixel-mc-mode)
+    (should (eq (key-binding "(") #'self-insert-command))
+    (should (eq (key-binding ")") #'self-insert-command))))
+
+(ert-deftest helixel-test-mc-normal-state-parens-rotate-primary ()
+  "Parentheses rotate the primary cursor in normal state."
+  (helixel-test-mc--with-state 'normal
+    (should (eq (key-binding "(") #'helixel-mc-rotate-primary-backward))
+    (should (eq (key-binding ")") #'helixel-mc-rotate-primary-forward))))
+
 (ert-deftest helixel-test-mc-remove-primary-bound-to-m-comma ()
   "\\[helixel-mc-remove-primary] is bound in `helixel-mc-mode-map'."
   (should (eq (lookup-key helixel-mc-mode-map (kbd "M-,"))

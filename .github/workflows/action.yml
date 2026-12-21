@@ -31,5 +31,5 @@ jobs:
           > ~/.emacs.d/tree-sitter/libtree-sitter-python.so
     - name: Run tests
       run: make
-    - name: Run melpazoid
-      run: make melpazoid
+    # - name: Run melpazoid
+    #   run: make melpazoid

@@ -162,9 +162,14 @@ symbol/word-boundary markers automatically inserted by \\=`*' / \\=`#'
 and other search-at-point commands)."
   (if (and (fboundp 'rxt-pcre-to-elisp)
            (not (helixel-search--has-elisp-boundary pattern)))
-      (helixel--with-debug-log search-compile-pcre
-        (rxt-pcre-to-elisp pattern)
-        (error pattern))
+      ;; pcre2el parses PATTERN via string-match and would clobber the
+      ;; caller's match data; callers rely on the match data of the
+      ;; search surrounding this conversion, including on the
+      ;; search-failed path where no fresh search re-sets it.
+      (save-match-data
+        (helixel--with-debug-log search-compile-pcre
+          (rxt-pcre-to-elisp pattern)
+          (error pattern)))
     pattern))
 
 (defun helixel-search--has-elisp-boundary (pattern)
@@ -188,14 +193,22 @@ The returned search function accepts the conventional optional COUNT
 argument so that other providers can chain it safely.  When another
 provider (such as liberime-regexp) is installed globally, searches
 delegate to it so that its expansion applies; PCRE conversion is then
-skipped because the provider already returns an elisp regexp."
+skipped because the provider already returns an elisp regexp.
+
+Conversion applies only while an interactive isearch session is
+active (`isearch-mode').  Searches issued outside a session —
+`query-replace', wdired's filename replace, any other consumer of
+`isearch-search-fun-function' — always receive the string verbatim
+\(Emacs regexp syntax), so replace commands never reinterpret their
+Emacs-regexp input as PCRE."
   (if (and helixel-search-pcre (fboundp 'rxt-pcre-to-elisp))
       (lambda (string &optional bound noerror _count)
         (let ((global (or (default-value 'isearch-search-fun-function)
                           #'isearch-search-fun-default)))
           (if (eq global #'isearch-search-fun-default)
               (funcall (isearch-search-fun-default)
-                       (if isearch-regexp
+                       (if (and isearch-regexp
+                                (bound-and-true-p isearch-mode))
                            (helixel-search--pcre-to-elisp string)
                          string)
                        bound noerror)
@@ -322,11 +335,19 @@ DIR is \=`forward' or \=`backward'.
 BOUND limits the search range (nil = whole buffer).
 REGEXP controls `isearch-regexp' (t = regexp, nil = literal).
 When REGEXP is omitted, defaults to t.
+When `helixel-search-pcre' is on and REGEXP is non-nil, PATTERN is
+converted from PCRE to elisp syntax before searching.
 Signals \=`search-failed' when not found (NOERROR is nil).
 Returns the match position (point moves to \=`match-end').
 
 `isearch-search-string' does not call `isearch-filter-predicate';
 we bridge that via `helixel--search-filter-loop'."
+  ;; PCRE conversion is done here rather than via
+  ;; `isearch-search-fun-function': this helper runs outside isearch
+  ;; sessions (n/N repeat, `.' replay), where the session gate in the
+  ;; search fun does not apply.
+  (when regexp
+    (setq pattern (helixel-search--pcre-to-elisp pattern)))
   (helixel--with-invisible-search
     (let ((isearch-string pattern)
           (isearch-regexp regexp)
@@ -622,9 +643,11 @@ instead of hardcoding `isearch-regexp' to t."
           (had-region (region-active-p))
           (isearch-case-fold-search case-fold-search))
       (when-let* ((pat (helixel-search--safe-pattern)))
-        (setq isearch-string pat
-              isearch-regexp (helixel--last-motion-regexp
+        (setq isearch-regexp (helixel--last-motion-regexp
                               helixel--active-search)
+              isearch-string (if isearch-regexp
+                                 (helixel-search--pcre-to-elisp pat)
+                               pat)
               isearch-forward (eq (helixel-search--current-dir) 'forward)))
       (if (< dir 0)
           (isearch-repeat-backward (- dir))

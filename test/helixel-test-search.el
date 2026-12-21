@@ -1557,3 +1557,51 @@ the next match."
         (should (use-region-p))))))
 
 ;;; helixel-test-search.el ends here
+
+(ert-deftest helixel-test-search-pcre-perform-replace-elisp-groups ()
+  "Replace through the PCRE search fun keeps Emacs regexp groups.
+Wdired captures `isearch-search-fun-function' as its replace search."
+  (skip-unless (fboundp 'rxt-pcre-to-elisp))
+  (let ((helixel-search-pcre t))
+    (helixel-test-with-buffer "clip-01 clip-02"
+      (helixel-search--buffer-setup-pcre)
+      (setq-local replace-re-search-function
+                  (funcall isearch-search-fun-function))
+      (helixel-search-setup)
+      (unwind-protect
+          (progn
+            (perform-replace "clip-\\([0-9]+\\)" "\\1-x" nil t nil)
+            (should (equal (buffer-string) "01-x 02-x")))
+        (helixel-search-teardown)))))
+
+(ert-deftest helixel-test-search-pcre-replace-outside-session-no-convert ()
+  "Outside an isearch session the PCRE search fun passes strings through.
+`clip-([0-9]+)' (PCRE bare group) must NOT match in replace contexts."
+  (skip-unless (fboundp 'rxt-pcre-to-elisp))
+  (let ((helixel-search-pcre t))
+    (helixel-test-with-buffer "clip-01 clip-02"
+      (helixel-search--buffer-setup-pcre)
+      (setq-local replace-re-search-function
+                  (funcall isearch-search-fun-function))
+      (should-not (funcall replace-re-search-function
+                           "clip-([0-9]+)" nil t))
+      (should (funcall replace-re-search-function
+                       "clip-\\([0-9]+\\)" nil t)))))
+
+(ert-deftest helixel-test-search-pcre-session-converts ()
+  "Inside an isearch session the PCRE search fun converts patterns."
+  (skip-unless (fboundp 'rxt-pcre-to-elisp))
+  (let ((helixel-search-pcre t))
+    (helixel-test-with-buffer "clip-01 clip-02"
+      (helixel-search--buffer-setup-pcre)
+      (let ((isearch-regexp t)
+            (isearch-forward t)
+            (isearch-mode t)
+            (isearch-nonincremental t)
+            (isearch-case-fold-search nil)
+            (isearch-regexp-function nil))
+        (should (integerp (funcall (funcall isearch-search-fun-function)
+                                   "\\d+" nil t)))
+        (goto-char (point-min))
+        (should (integerp (funcall (funcall isearch-search-fun-function)
+                                   "clip-([0-9]+)" nil t)))))))

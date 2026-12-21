@@ -712,6 +712,10 @@ Enable PCRE-style regexp (~\d~, ~\w~, ~\s~, etc.) via the optional
 
 If pcre2el is not installed, patterns are passed through unchanged.
 
+PCRE applies to interactive isearch (~/~ and ~?~) and to repeats
+(~n~/~N~, ~.~).  Replace commands (~query-replace-regexp~, and
+replacements inside wdired) always use Emacs regexp syntax.
+
 *** Occur Integration
 
 After running =M-x occur= (or =multi-occur=,

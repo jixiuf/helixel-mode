@@ -235,10 +235,33 @@ see `ghostel--suggestion-p'."
        (< cursor region-end)                ; a trailing run exists
        (ghostel--suggestion-p cursor region-end (1- cursor))))
 
+(defun helixel-ghostel--trim-styled-suffix (cursor)
+  "Drop a face-styled suffix past CURSOR from point; leave point there.
+Without OSC 133 tagging the row carries no `ghostel-input' region, so
+the padding strip keeps the right-aligned prompt the shell draws past
+the live cursor.  A styled run beyond CURSOR that only whitespace
+separates from it — the `input␣␣␣RPROMPT' shape — is decoration, not
+typed input.  Styled text touching the cursor stays: it may be
+syntax-highlighted typed input.  Expected to run with point at the
+padding-stripped end of the row (see `helixel-ghostel--input-end')."
+  (let ((pos (point)))
+    (while (and (> pos cursor)
+                (get-text-property (1- pos) 'face))
+      (setq pos (1- pos)))
+    (when (and (> pos cursor)
+               (save-excursion
+                 (goto-char cursor)
+                 (skip-chars-forward " \t" pos)
+                 (eq (point) pos)))
+      (goto-char pos)
+      (skip-chars-backward " \t" cursor))
+    (point)))
+
 (defun helixel-ghostel--input-end ()
   "Return the position just after typed input on the cursor row, or nil.
-Prefers the first `ghostel-input' region (OSC 133), else end-of-line minus
-padding; a trailing autosuggestion is excluded (boundary at the cursor)."
+Prefers the first `ghostel-input' region (OSC 133), else end-of-line
+minus padding; a trailing autosuggestion is excluded (boundary at the
+cursor), and so is a styled right-aligned prompt without tagging."
   (when ghostel--cursor-char-pos
     (save-excursion
       (goto-char ghostel--cursor-char-pos)
@@ -260,6 +283,7 @@ padding; a trailing autosuggestion is excluded (boundary at the cursor)."
          ;; operator clamp inside the prompt.
          (t (goto-char eol)
             (skip-chars-backward " \t" bol)
+            (helixel-ghostel--trim-styled-suffix cursor)
             (max (point) cursor)))))))
 
 (defun helixel-ghostel--input-start ()
@@ -272,12 +296,17 @@ collapsing the range — the behavior for shells without prompt tracking."
 
 (defun helixel-ghostel--cursor-left-limit ()
   "Return the input start the terminal cursor cannot move left of, or nil.
-A prompt ending at the cursor counts only when `ghostel-prompt-regexp' ends
-there too: a shell that sends OSC 133 A without B marks typed text as prompt."
+A prompt ending at the cursor counts when the regexp corroborates the
+prompt run: `ghostel--regex-prompt-end' can overrun the cursor into
+padding on an empty prompt, so its end is clamped before the check.
+The check itself guards a shell that sends OSC 133 A without B, which
+marks typed text as prompt — the regexp must reach at least the
+property-detected prompt start."
   (when-let* ((cursor ghostel--cursor-char-pos)
               (start (ghostel--cursor-row-input-start))
               ((or (< start cursor)
-                   (eql cursor (ghostel--regex-prompt-end cursor)))))
+                   (let ((end (ghostel--regex-prompt-end cursor)))
+                     (and end (>= (min end cursor) start))))))
     start))
 
 (defun helixel-ghostel--clamp (beg end)
@@ -292,6 +321,58 @@ word) can't over-delete past the live input.  END is never below BEG."
          (b (if start (max beg start) beg))
          (e (if input-end (min end input-end) end)))
     (cons b (max b e))))
+
+(defun helixel-ghostel--clamp-to-input-range (beg end)
+  "Clamp a selection BEG..END to the typed input, per endpoint.
+An endpoint on the terminal cursor's row is raised to the prompt
+boundary (`helixel-ghostel--cursor-left-limit') and lowered to the
+typed-input end (`helixel-ghostel--input-end'), so the prompt prefix,
+renderer padding, a right prompt, and an autosuggestion never join the
+range.  Endpoints on other rows — scrollback above the prompt — stay
+whole, unlike `helixel-ghostel--clamp' which collapses everything into
+the cursor row's editable bounds.  Off a live prompt, or without a
+reported cursor, BEG and END return unchanged.  Returns (BEG . END);
+the range never inverts."
+  (let ((cursor ghostel--cursor-char-pos))
+    (if (and cursor (helixel-ghostel--prompt-active-p))
+        (let* ((row (save-excursion
+                      (goto-char cursor)
+                      (cons (line-beginning-position)
+                            (line-end-position))))
+               (row-beg (car row))
+               (row-end (cdr row))
+               (left (helixel-ghostel--cursor-left-limit))
+               (right (or (helixel-ghostel--input-end) cursor))
+               (b (if (and left (>= beg row-beg) (<= beg row-end)
+                          (< beg left))
+                      left beg))
+               (e (if (and right (>= end row-beg) (<= end row-end)
+                          (> end right))
+                      right end)))
+          (cons b (max b e)))
+      (cons beg end))))
+
+(defun helixel-ghostel--clamp-selection ()
+  "Clamp the selection's cursor-row endpoints to the typed input.
+Keeps an `x' line selection from covering the prompt prefix, renderer
+padding, a right prompt, or a trailing autosuggestion: endpoints on
+the terminal cursor's row move to the typed-input bounds (see
+`helixel-ghostel--clamp-to-input-range'), endpoints on other rows
+stay whole (scrollback above the prompt).  Mark and point keep their
+relative order.  Runs on the mark and point directly — a ghostel
+redraw may have deactivated the region already — and no-ops with no
+selection or an empty prompt row."
+  (when (and (mark t) (/= (mark t) (point)))
+    (let* ((forward (< (mark t) (point)))
+           (clamped (helixel-ghostel--clamp-to-input-range
+                     (min (mark t) (point)) (max (mark t) (point))))
+           (beg (car clamped))
+           (end (cdr clamped)))
+      (if forward
+          (progn (set-marker (mark-marker) beg)
+                 (goto-char end))
+        (progn (set-marker (mark-marker) end)
+               (goto-char beg))))))
 
 (defun helixel-ghostel--line-mode-clamp (beg end type)
   "Clamp BEG..END of TYPE to the line-mode input; return (BEG END TYPE).
@@ -865,20 +946,29 @@ motions always leave a movement `helixel--pending-sel'.  When the
 region is inactive but a movement selection is pending, rebuild the
 range from the mark and point.  Without this, `w' followed by `d'
 deleted one character instead of the selected span whenever the shell
-echoed in between."
+echoed in between.  Line selections rebuild the same way: `x' leaves
+a line `helixel--pending-sel', and the redraw that deactivates its
+region must not make `y' copy nothing.
+
+The range is clamped per endpoint to the typed input on the terminal
+cursor's row (`helixel-ghostel--clamp-to-input-range'): `y' must not
+copy prompt text, and `r' must not backspace into the prompt.  Line
+mode is untouched — its marker clamp runs downstream."
   (or (when (use-region-p)
         (let* ((beg (region-beginning))
                (end (region-end))
-               (type (helixel--region-type)))
-          (list beg end (or type 'char))))
+               (type (helixel--region-type))
+               (clamped (helixel-ghostel--clamp-to-input-range beg end)))
+          (list (car clamped) (cdr clamped) (or type 'char))))
       (when (and helixel--pending-sel
-                 (eq (helixel-sel-kind helixel--pending-sel)
-                     'helixel-movement-sel)
+                 (memq (helixel-sel-kind helixel--pending-sel)
+                       '(helixel-movement-sel helixel-line-sel))
                  (mark t)
                  (/= (mark t) (point)))
-        (list (min (mark t) (point))
-              (max (mark t) (point))
-              'char))))
+        (let ((clamped (helixel-ghostel--clamp-to-input-range
+                        (min (mark t) (point))
+                        (max (mark t) (point)))))
+          (list (car clamped) (cdr clamped) 'char)))))
 
 (defun helixel-ghostel-kill ()
   "Delete the current selection over the PTY.  Covers d and D."
@@ -989,7 +1079,9 @@ kill ring (Helix `C' black-hole semantics)."
 (defun helixel-ghostel-kill-ring-save ()
   "Copy the selection into the kill ring without editing the PTY.
 The selected text lives in the rendered buffer, so a plain buffer copy
-is accurate; no shell cursor movement is needed.  Covers y."
+is accurate; no shell cursor movement is needed.  Covers y.
+Like `d'/`x', exits visual and clears the selection overlay — the
+highlight does not survive the copy."
   (interactive)
   (cond
    ((not (helixel-ghostel--editing-p))
@@ -999,7 +1091,8 @@ is accurate; no shell cursor movement is needed.  Covers y."
       (let ((text (filter-buffer-substring (car range) (cadr range))))
         (unless (string-empty-p text)
           (kill-new text))))
-    (helixel-clear-data))))
+    (helixel-clear-data)
+    (helixel-ghostel--clear-selection-overlay))))
 
 (defun helixel-ghostel-replace ()
   "Replace the selection with the latest kill over the PTY.  Covers r.
@@ -1463,6 +1556,37 @@ unchanged."
     (call-interactively #'helixel-go-end-line)
     (helixel-ghostel--clamp-point-to-input)
     (helixel-ghostel--sync-point-to-cursor)))
+
+(defun helixel-ghostel-select-line (&optional count)
+  "Select COUNT lines like `helixel-select-line', skipping the prompt.
+After the vanilla selection the cursor-row endpoints are clamped to
+the typed input (`helixel-ghostel--clamp-selection'), so the highlight
+and every operator range leave out the prompt prefix on the left and
+the padding, right prompt, or autosuggestion on the right.  Scrollback
+rows above the prompt keep their full span.  Off a live prompt this
+degrades to the helixel original."
+  (interactive "p")
+  (if (not (helixel-ghostel--prompt-active-p))
+      (helixel-ghostel--fallback #'helixel-select-line)
+    (let ((current-prefix-arg count))
+      (call-interactively #'helixel-select-line))
+    (helixel-ghostel--clamp-selection)
+    (helixel-ghostel--update-selection-overlay)))
+
+(defun helixel-ghostel-select-line-up (&optional count)
+  "Select COUNT lines upward like `helixel-select-line-up', minus the prompt.
+Same clamping as `helixel-ghostel-select-line' (`X'): the cursor-row
+endpoints of the vanilla selection move to the typed-input bounds, so
+the prompt prefix, padding, right prompt, and autosuggestion stay out
+of the highlight and the operator ranges.  Off a live prompt this
+degrades to the helixel original."
+  (interactive "p")
+  (if (not (helixel-ghostel--prompt-active-p))
+      (helixel-ghostel--fallback #'helixel-select-line-up)
+    (let ((current-prefix-arg count))
+      (call-interactively #'helixel-select-line-up))
+    (helixel-ghostel--clamp-selection)
+    (helixel-ghostel--update-selection-overlay)))
 
 (defun helixel-ghostel-next-line ()
   "Move down a line, but not past the terminal cursor's row.  Covers j.
@@ -1937,6 +2061,13 @@ ghostel buffers.")
               #'helixel-ghostel-word-backward)
   (define-key helixel-ghostel-mode-map [remap helixel-forward-word-end]
                #'helixel-ghostel-word-end)
+  ;; `x' / `X' line selections: clamp the cursor-row endpoints to the
+  ;; typed input, so the highlight skips the prompt prefix on the left
+  ;; and padding / right prompt / autosuggestion on the right.
+  (define-key helixel-ghostel-mode-map [remap helixel-select-line]
+               #'helixel-ghostel-select-line)
+  (define-key helixel-ghostel-mode-map [remap helixel-select-line-up]
+               #'helixel-ghostel-select-line-up)
   ;; `gc' / `[[' / `]]' are NORMAL-state keys: binding them in the
   ;; always-active mode map would turn `g' and `[' into prefix keys in
   ;; insert state and eat typed characters.  They go through

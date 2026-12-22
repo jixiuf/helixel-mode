@@ -202,6 +202,230 @@ The strip never passes the live cursor: `$ hi␣␣␣' with the cursor after
      (let ((clamped (helixel-ghostel--clamp (point) (point))))
        (should (= (car clamped) (cdr clamped)))))))
 
+;;; Selection clamp (OSC 133 boundaries)
+
+(defun helixel-test-ghostel--with-osc-row (body-fn)
+  "Run BODY-FN on a cursor row with OSC 133-tagged cells.
+The row is `$ echo hi   ': the prompt prefix carries `ghostel-prompt',
+the typed input `ghostel-input', and the trailing padding is untagged.
+The terminal cursor sits after the typed input.  The terminal-level
+guards (`helixel-ghostel--terminal-live-p', `ghostel-alt-screen-p')
+are stubbed so `helixel-ghostel--prompt-active-p' is t."
+  (with-temp-buffer
+    (let ((helixel-ghostel-mode t)
+          (ghostel--input-mode 'semi-char)
+          (ghostel--term t)
+          (ghostel--process nil)
+          (ghostel--term-rows 5)
+          (ghostel--cursor-pos '(10 . 0))
+          (transient-mark-mode t)
+          (inhibit-read-only t))
+      (insert "$ ")
+      (put-text-property (point-min) (point) 'ghostel-prompt t)
+      (insert "echo hi")
+      (let ((cursor (point)))
+        (insert "   ")
+        (let ((ghostel--cursor-char-pos cursor))
+          (cl-letf (((symbol-function 'helixel-ghostel--terminal-live-p)
+                     (lambda () t))
+                    ((symbol-function 'ghostel-alt-screen-p)
+                     (lambda () nil)))
+            (funcall body-fn cursor)))))))
+
+(ert-deftest helixel-test-ghostel-clamp-range-skips-prompt-and-padding ()
+  "`helixel-ghostel--clamp-to-input-range' clamps cursor-row endpoints.
+The prompt prefix and the trailing padding never join the range, while
+a scrollback row above the prompt stays whole."
+  (helixel-test-ghostel--with-osc-row
+   (lambda (cursor)
+     ;; Full-row selection: prompt skipped on the left, padding on the
+     ;; right.
+     (let ((clamped (helixel-ghostel--clamp-to-input-range
+                     (point-min) (point-max))))
+       (should (= (car clamped) 3))
+       (should (= (cdr clamped) cursor)))
+     ;; A range wholly inside the prompt collapses to an empty span at
+     ;; the prompt boundary.
+     (let ((clamped (helixel-ghostel--clamp-to-input-range 1 2)))
+       (should (= (car clamped) 3))
+       (should (= (car clamped) (cdr clamped))))
+     ;; A scrollback row above the prompt is untouched.
+     (goto-char (point-min))
+     (insert "output\n")
+     (goto-char (point-min))
+     (let ((row-end (line-end-position)))
+       (let ((clamped (helixel-ghostel--clamp-to-input-range 1 row-end)))
+         (should (= (car clamped) 1))
+         (should (= (cdr clamped) row-end)))))))
+
+(ert-deftest helixel-test-ghostel-clamp-selection-skips-prompt ()
+  "`helixel-ghostel--clamp-selection' moves mark and point inward.
+The `x' selection ends up covering the typed input only, and the
+region stays active with mark before point."
+  (helixel-test-ghostel--with-osc-row
+   (lambda (cursor)
+     (push-mark (point-min) t t)
+     (goto-char (point-max))
+     (helixel-ghostel--clamp-selection)
+     (should (= (mark t) 3))
+     (should (= (point) cursor))
+     (should mark-active))))
+
+(ert-deftest helixel-test-ghostel-clamp-selection-keeps-scrollback ()
+  "Selection endpoints off the cursor row are left alone.
+`X' from the prompt row upward selects whole scrollback rows plus the
+typed input of the prompt row."
+  (helixel-test-ghostel--with-osc-row
+   (lambda (cursor)
+     (goto-char (point-min))
+     (insert "output\n")
+     ;; The insert shifts the prompt row; the reported cursor moves
+     ;; with it.
+     (let* ((shift (length "output\n"))
+            (ghostel--cursor-char-pos (+ cursor shift))
+            (new-cursor (+ cursor shift)))
+       (let ((scroll-end (progn (goto-char (point-min))
+                                (line-end-position))))
+         (push-mark (point-min) t t)
+         (goto-char (point-max))
+         (helixel-ghostel--clamp-selection)
+         (should (= (mark t) (point-min)))
+         (should (= (point) new-cursor))
+         ;; The scrollback row's end is inside the clamped selection:
+         ;; only the prompt-row endpoints moved.
+         (should (< scroll-end (point))))))))
+
+(ert-deftest helixel-test-ghostel-select-line-skips-prompt ()
+  "`x' on a live prompt selects the typed input, not the whole row.
+The remapped `helixel-ghostel-select-line' runs the vanilla selection
+and then clamps the cursor-row endpoints to the OSC 133 boundaries."
+  (helixel-test-ghostel--with-osc-row
+   (lambda (cursor)
+     (goto-char (point-min))
+     (helixel-ghostel-select-line 1)
+     (should (= (mark t) 3))
+     (should (= (point) cursor))
+     (should helixel-ghostel--sel-overlay))))
+
+(ert-deftest helixel-test-ghostel-select-line-off-prompt-falls-back ()
+  "Off a live prompt `helixel-ghostel-select-line' is vanilla `x'.
+The selection covers the full rows — no clamping."
+  (helixel-test-ghostel--with-osc-row
+   (lambda (_cursor)
+     (goto-char (point-min))
+     (cl-letf (((symbol-function 'helixel-ghostel--prompt-active-p)
+                (lambda () nil)))
+       (helixel-ghostel-select-line 1)
+       (should (= (mark t) (point-min)))
+       (should (= (point) (point-max)))
+       (should-not helixel-ghostel--sel-overlay)))))
+
+(ert-deftest helixel-test-ghostel-y-skips-prompt-and-padding ()
+  "`y' copies typed input only: prompt and padding stay out.
+`helixel-ghostel-kill-ring-save' consumes the range through
+`helixel-ghostel--maybe-visual-range', whose per-endpoint clamp drops
+the prompt prefix and the trailing padding the vanilla `x' selection
+covers."
+  (helixel-test-ghostel--with-osc-row
+   (lambda (_cursor)
+     (push-mark (point-min) t t)
+     (goto-char (point-max))
+     (let ((kill-ring nil)
+           (kill-ring-yank-pointer nil))
+       (helixel-ghostel-kill-ring-save)
+       (should (string= (current-kill 0) "echo hi"))))))
+
+(ert-deftest helixel-test-ghostel-y-after-region-cleared ()
+  "`y' copies after a ghostel redraw cleared the region.
+The mark survives the redraw but `mark-active' does not; the line
+`helixel--pending-sel' left by `x' must still rebuild the operator
+range from the mark and point, or `x' followed by `y' copies nothing."
+  (helixel-test-ghostel--with-osc-row
+   (lambda (_cursor)
+     (goto-char (point-min))
+     (helixel-ghostel-select-line)
+     (deactivate-mark)
+     (let ((kill-ring nil)
+           (kill-ring-yank-pointer nil))
+       (helixel-ghostel-kill-ring-save)
+       (should (string= (current-kill 0) "echo hi"))))))
+
+(ert-deftest helixel-test-ghostel-y-clears-selection-overlay ()
+  "`y' exits visual and drops the selection highlight.
+`helixel-clear-data' deactivates the mark, but the explicit overlay
+painted by the ghostel selection survives it — `y' must clear the
+overlay too, like the delete paths do."
+  (helixel-test-ghostel--with-osc-row
+   (lambda (_cursor)
+     (goto-char (point-min))
+     (helixel-ghostel-select-line)
+     (should helixel-ghostel--sel-overlay)
+     (let ((kill-ring nil)
+           (kill-ring-yank-pointer nil))
+       (helixel-ghostel-kill-ring-save)
+       (should (string= (current-kill 0) "echo hi"))
+       (should-not helixel-ghostel--sel-overlay)
+       (should-not (region-active-p))))))
+
+(ert-deftest helixel-test-ghostel-clamp-selection-without-region ()
+  "`helixel-ghostel--clamp-selection' runs on mark and point alone.
+The redraw that clears the region must not skip the clamp: the mark
+still moves to the prompt boundary and point to the typed-input end."
+  (helixel-test-ghostel--with-osc-row
+   (lambda (cursor)
+     (push-mark (point-min) t t)
+     (goto-char (point-max))
+     (deactivate-mark)
+     (helixel-ghostel--clamp-selection)
+     (should (= (mark t) 3))
+     (should (= (point) cursor)))))
+
+(ert-deftest helixel-test-ghostel-input-end-trims-styled-suffix ()
+  "Without OSC tagging a styled right prompt is not typed input.
+The padding strip alone would keep `<ghostel ✗>'-style suffixes; the
+styled-suffix trim drops them when only whitespace separates the run
+from the live cursor."
+  (with-temp-buffer
+    (let ((helixel-ghostel-mode t)
+          (ghostel--input-mode 'semi-char)
+          (ghostel--term t)
+          (ghostel--process nil)
+          (ghostel--term-rows 5)
+          (ghostel--cursor-pos '(10 . 0))
+          (inhibit-read-only t))
+      (insert "$ ")
+      (put-text-property (point-min) (point) 'ghostel-prompt t)
+      (insert "echo hi")
+      (let ((cursor (point)))
+        (insert "      ")
+        (insert (propertize "<ghostel ✗>"
+                            'face '(:inherit ghostel-bold
+                                    :foreground "#d73838")))
+        (let ((ghostel--cursor-char-pos cursor))
+          ;; No `ghostel-input' region anywhere on the row: the
+          ;; fallback path runs, and the styled suffix is dropped.
+          (should (eq (helixel-ghostel--input-end) cursor)))))))
+
+(ert-deftest helixel-test-ghostel-input-end-keeps-styled-typed-text ()
+  "A styled run touching the cursor is typed input, not decoration.
+Mid-line editing leaves syntax-highlighted text right of the cursor
+with no whitespace gap; the trim must not cut it."
+  (with-temp-buffer
+    (let ((helixel-ghostel-mode t)
+          (ghostel--input-mode 'semi-char)
+          (ghostel--term t)
+          (ghostel--process nil)
+          (ghostel--term-rows 5)
+          (ghostel--cursor-pos '(10 . 0))
+          (inhibit-read-only t))
+      (insert "$ echo hi")
+      (let ((cursor (point)))
+        (insert (propertize "world"
+                            'face '(:foreground "#d73838")))
+        (let ((ghostel--cursor-char-pos cursor))
+          (should (eq (helixel-ghostel--input-end)
+                      (point-max))))))))
+
 ;;; Line-mode clamp
 
 (ert-deftest helixel-test-ghostel-line-mode-clamp-linewise ()
@@ -677,6 +901,10 @@ PTY cursor and corrupt the input."
                   . helixel-ghostel-forward-char)
                  ([remap helixel-backward-char]
                   . helixel-ghostel-backward-char)
+                 ([remap helixel-select-line]
+                  . helixel-ghostel-select-line)
+                 ([remap helixel-select-line-up]
+                  . helixel-ghostel-select-line-up)
                  ([remap helixel-insert-exit]
                   . helixel-ghostel-insert-exit)
                  ([remap helixel-change-noyank]
